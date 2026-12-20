@@ -163,7 +163,7 @@
   .settings-row { display: flex; align-items: center; padding: 11px 14px; border-bottom: 1px solid var(--border); gap: 8px; background: var(--surface); }
   .settings-row:last-child { border-bottom: none; }
   .settings-ticker { font-family: var(--font); font-size: 13px; font-weight: 800; width: 44px; color: var(--text); flex-shrink: 0; }
-  .settings-input { flex: 1; min-width: 0; max-width: 90px; background: transparent; border: none; font-size: 14px; font-family: var(--font); color: var(--text); outline: none; text-align: right; }
+  .settings-input { flex: 1; min-width: 56px; max-width: 90px; background: transparent; border: none; font-size: 14px; font-family: var(--font); color: var(--text); outline: none; text-align: right; }
   .settings-input::placeholder { color: var(--text3); }
   .settings-currency { font-family: var(--font); font-size: 13px; color: var(--text3); }
   .total-row { display: flex; justify-content: space-between; padding: 14px 16px; background: var(--surface2); border-radius: var(--radius); font-family: var(--font); font-size: 13px; }
@@ -331,6 +331,14 @@
   <div class="tx-list" id="tx-list"></div>
 </div>
 
+<!-- Trends screen -->
+<div id="screen-trends" class="screen">
+  <div class="screen-header">
+    <span class="screen-title">Trends</span>
+  </div>
+  <div class="content" id="trends-content"></div>
+</div>
+
 <!-- Rollover screen -->
 <div id="screen-rollover" class="screen">
   <div class="screen-header">
@@ -357,6 +365,9 @@
   </button>
   <button class="nav-item" id="nav-history" onclick="goScreen('history')">
     <span class="nav-icon">≡</span>History
+  </button>
+  <button class="nav-item" id="nav-trends" onclick="goScreen('trends')">
+    <span class="nav-icon">~</span>Trends
   </button>
   <button class="nav-item" id="nav-rollover" onclick="goScreen('rollover')">
     <span class="nav-icon">↺</span>Rollover
@@ -417,6 +428,7 @@ function save() {
 
 let pendingBuy = null;
 let currentScreen = 'dashboard';
+let trendsTicker = null;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 function fmt(n) { return '$' + Math.round(n).toLocaleString('en-AU'); }
@@ -518,6 +530,7 @@ function targetForMonth(ticker, y, m) {
   const key = monthKey(y, m);
   const hist = state.targetHistory && state.targetHistory[ticker];
   if (!hist || hist.length === 0) return state.targets[ticker] || 0;
+  if (key < hist[0].month) return 0;
   let value = hist[0].value;
   for (const e of hist) {
     if (e.month <= key) value = e.value;
@@ -557,6 +570,49 @@ function deleteTargetHistoryEntry(ticker, month) {
   const now = new Date();
   state.targets[ticker] = targetForMonth(ticker, now.getFullYear(), now.getMonth());
   save();
+  renderSettings();
+}
+
+function keyPlusOne(key) {
+  let [y, m] = key.split('-').map(Number);
+  m++; if (m > 12) { m = 1; y++; }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+// Explicit retroactive correction: unlike scheduleTargetChange, this writes
+// target history for past months. It brackets the correction with a reversion
+// entry right after the range so the change doesn't leak into later months
+// that were never meant to be touched.
+function correctTargetHistory(ticker) {
+  const fromEl = document.getElementById('correct-from-' + ticker);
+  const toEl = document.getElementById('correct-to-' + ticker);
+  const valEl = document.getElementById('correct-val-' + ticker);
+  if (!fromEl || !toEl || !valEl) return;
+  const fromMk = fromEl.value;
+  const toMk = toEl.value || fromMk;
+  const val = parseFloat(valEl.value);
+  const curMk = monthKey(new Date().getFullYear(), new Date().getMonth());
+  if (!fromMk) { toast('Pick a month to correct'); return; }
+  if (toMk < fromMk) { toast('End month must be on or after the start month'); return; }
+  if (toMk >= curMk) { toast('Use Schedule above for the current month or later'); return; }
+  if (isNaN(val) || val < 0) { toast('Enter a valid target amount'); return; }
+
+  if (!state.targetHistory) state.targetHistory = {};
+  const hist = state.targetHistory[ticker] || [];
+  const afterMk = keyPlusOne(toMk);
+  // Resolve what would've applied right after the range, under the pre-edit
+  // history, BEFORE mutating anything below — a later entry might exist but
+  // not be adjacent to the range, leaving a gap the correction would leak into.
+  const [ay, am1] = afterMk.split('-').map(Number);
+  const revertVal = targetForMonth(ticker, ay, am1 - 1);
+  const hasAdjacentEntry = hist.some(e => e.month === afterMk);
+  // The corrected range supersedes any change-points that previously fell inside it
+  state.targetHistory[ticker] = hist.filter(e => !(e.month > fromMk && e.month <= toMk));
+  setTargetHistory(ticker, fromMk, val);
+  if (!hasAdjacentEntry) setTargetHistory(ticker, afterMk, revertVal);
+
+  save();
+  toast(`${ticker} corrected to ${fmt(val)} for ${fromMk}${toMk !== fromMk ? '–' + toMk : ''}`);
   renderSettings();
 }
 
@@ -671,7 +727,7 @@ function toast(msg) {
 
 // ── Screen routing ───────────────────────────────────────────────────────────
 function goScreen(s) {
-  ['dashboard','buy','confirm','history','settings','edit','rollover'].forEach(id => {
+  ['dashboard','buy','confirm','history','settings','edit','rollover','trends'].forEach(id => {
     document.getElementById('screen-'+id).classList.toggle('active', id === s);
     const nav = document.getElementById('nav-'+id);
     if (nav) nav.classList.toggle('active', id === s);
@@ -684,6 +740,7 @@ function goScreen(s) {
   if (s === 'settings') renderSettings();
   if (s === 'edit') renderEdit();
   if (s === 'rollover') renderRollover();
+  if (s === 'trends') renderTrends();
 }
 
 // ── Dashboard ────────────────────────────────────────────────────────────────
@@ -1596,11 +1653,103 @@ function toggleRolloverRow(key) {
   renderRollover();
 }
 
+// ── Trends ───────────────────────────────────────────────────────────────────
+function setTrendsTicker(t) {
+  trendsTicker = t;
+  renderTrends();
+}
+
+function renderTrends() {
+  const tickers = getTickers();
+  if (!tickers.length) {
+    document.getElementById('trends-content').innerHTML = `<div class="stat"><div style="padding:8px 0;text-align:center;color:var(--text3);font-size:12px">No ETFs yet</div></div>`;
+    return;
+  }
+  if (!trendsTicker || !tickers.includes(trendsTicker)) trendsTicker = tickers[0];
+  const cur = getCurrency(trendsTicker);
+  const options = tickers.map(t => `<option value="${esc(t)}" ${t === trendsTicker ? 'selected' : ''}>${esc(t)}</option>`).join('');
+
+  const txs = state.transactions
+    .filter(tx => tx.ticker === trendsTicker && tx.units > 0 && tx.amount > 0)
+    .slice()
+    .sort((a, b) => (a.month || '').localeCompare(b.month || '') || (a.isoDate || '').localeCompare(b.isoDate || ''));
+
+  let priceSection;
+  if (txs.length >= 2) {
+    const prices = txs.map(tx => tx.amount / tx.units);
+    const min = Math.min(...prices), max = Math.max(...prices);
+    const range = max - min || 1;
+    const W = 300, H = 70, pad = 6;
+    const pts = prices.map((p, i) => {
+      const x = (i / (prices.length - 1)) * W;
+      const y = pad + (H - pad * 2) * (1 - (p - min) / range);
+      return [x, y];
+    });
+    const poly = pts.map(p => p.join(',')).join(' ');
+    const dots = pts.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r="2.5" fill="var(--orange)"></circle>`).join('');
+    priceSection = `
+      <div class="stat">
+        <div class="settings-title">Buy price trend</div>
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:70px;display:block;margin-top:8px">
+          <polyline points="${poly}" fill="none" stroke="var(--orange)" stroke-width="1.5"></polyline>
+          ${dots}
+        </svg>
+        <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--text3);margin-top:4px">
+          <span>First ${fmtCurrency(prices[0], cur)}/unit</span>
+          <span>Latest ${fmtCurrency(prices[prices.length - 1], cur)}/unit</span>
+        </div>
+      </div>`;
+  } else {
+    priceSection = `
+      <div class="stat">
+        <div class="settings-title">Buy price trend</div>
+        <div style="padding:16px 0;text-align:center;color:var(--text3);font-size:12px">Need at least 2 unit-tracked buys for ${esc(trendsTicker)} to show a trend</div>
+      </div>`;
+  }
+
+  const months = 6;
+  const { y, m } = state.viewMonth;
+  let yy = y, mm = m;
+  const monthData = [];
+  for (let i = 0; i < months; i++) {
+    const key = monthKey(yy, mm);
+    const spent = state.transactions
+      .filter(tx => tx.ticker === trendsTicker && tx.month === key)
+      .reduce((a, tx) => a + convertToAUD(tx.amount, tx.currency || 'AUD'), 0);
+    monthData.unshift({ y: yy, m: mm, spent });
+    mm--; if (mm < 0) { mm = 11; yy--; }
+  }
+  const maxSpent = Math.max(...monthData.map(d => d.spent), 1);
+  const bars = monthData.map(d => `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:5px">
+      <span style="width:30px;font-family:var(--font);font-size:10px;color:var(--text3)">${MONTHS_SHORT[d.m]}</span>
+      <div class="card-bar-bg" style="flex:1;margin-bottom:0"><div class="card-bar-fill" style="width:${Math.round(d.spent / maxSpent * 100)}%;background:var(--orange)"></div></div>
+      <span style="width:64px;text-align:right;font-family:var(--font);font-size:10px;color:var(--text3)">${fmt(d.spent)}</span>
+    </div>`).join('');
+
+  const amountSection = `
+    <div class="stat" style="margin-top:16px">
+      <div class="settings-title">Purchased amount — last ${months} months</div>
+      <div style="margin-top:8px">${bars}</div>
+    </div>`;
+
+  document.getElementById('trends-content').innerHTML = `
+    <div class="field" style="margin:16px 0">
+      <label>ETF</label>
+      <select id="trends-ticker-select" onchange="setTrendsTicker(this.value)">${options}</select>
+    </div>
+    ${priceSection}
+    ${amountSection}
+  `;
+}
+
 // ── Settings ─────────────────────────────────────────────────────────────────
 function renderSettings() {
   const tickers = getTickers();
   const { y, m } = state.viewMonth;
   const curMk = monthKey(new Date().getFullYear(), new Date().getMonth());
+  const lastMonthDate = new Date(); lastMonthDate.setDate(1); lastMonthDate.setMonth(lastMonthDate.getMonth() - 1);
+  const maxPastMk = monthKey(lastMonthDate.getFullYear(), lastMonthDate.getMonth());
 
   const tot = totalTarget();
   const rows = tickers.map(t => {
@@ -1626,6 +1775,15 @@ function renderSettings() {
           <input type="month" id="sched-month-${esc(t)}" min="${curMk}" style="flex:1;background:var(--surface);border:1px solid var(--border2);padding:8px;font-size:12px;color:var(--text);font-family:var(--font)" />
           <input type="number" id="sched-val-${esc(t)}" placeholder="$ target" inputmode="decimal" style="width:80px;background:var(--surface);border:1px solid var(--border2);padding:8px;font-size:12px;color:var(--text);font-family:var(--font)" />
           <button class="add-etf-btn" style="padding:8px 10px;font-size:11px" onclick="scheduleTargetChange(${esc(JSON.stringify(t))})">Schedule</button>
+        </div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border2)">
+          <div style="font-size:10px;color:var(--text3);margin-bottom:6px">Correct a past month — reverts automatically right after the range</div>
+          <div style="display:flex;gap:6px">
+            <input type="month" id="correct-from-${esc(t)}" max="${maxPastMk}" style="flex:1;background:var(--surface);border:1px solid var(--border2);padding:8px;font-size:12px;color:var(--text);font-family:var(--font)" />
+            <input type="month" id="correct-to-${esc(t)}" max="${maxPastMk}" style="flex:1;background:var(--surface);border:1px solid var(--border2);padding:8px;font-size:12px;color:var(--text);font-family:var(--font)" />
+            <input type="number" id="correct-val-${esc(t)}" placeholder="$ target" inputmode="decimal" style="width:80px;background:var(--surface);border:1px solid var(--border2);padding:8px;font-size:12px;color:var(--text);font-family:var(--font)" />
+          </div>
+          <button class="add-etf-btn" style="padding:8px 10px;font-size:11px;margin-top:6px;width:100%" onclick="correctTargetHistory(${esc(JSON.stringify(t))})">Correct</button>
         </div>
       </div>` : '';
     return `
