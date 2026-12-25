@@ -1,3 +1,10 @@
+---
+name: etf-tracker
+stack: vanilla HTML/CSS/JS, single file, no build step
+deploy: GitHub Pages (push to main, auto-deploys via Actions)
+status: active
+---
+
 # ETF Tracker
 
 Single-file mobile web app: `index.html` is the entire thing — HTML, CSS, and JS inline, no build step, no framework, no dependencies. Keep it that way; don't introduce tooling, bundlers, or frameworks unless explicitly asked.
